@@ -1,5 +1,16 @@
+import 'dart:io' show HttpClient, HttpStatus;
+
+import 'package:android_intent_plus/android_intent.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:model_viewer_plus/model_viewer_plus.dart';
+
+// AR (Google Scene Viewer) ayrı bir uygulamada açılır ve modeli internetten indirir.
+// Uygulama içindeki http://127.0.0.1 sunucusuna erişemediği için modeller
+// herkese açık bir HTTPS adresinde durmalıdır. Model yolu bu adrese eklenir
+// (Örn: .../assets/models/akinci.glb)
+const String kArModelBaseUrl =
+    'https://raw.githubusercontent.com/tahareisim-byte/TaktikAR/main/';
 
 class ArScreen extends StatefulWidget {
   final Map<String, dynamic> modelData;
@@ -13,6 +24,71 @@ class ArScreen extends StatefulWidget {
 class _ArScreenState extends State<ArScreen> {
   // Panel ilk açıldığında kapalı olsun
   bool _showInfoPanel = false;
+
+  // Android'de AR'ı kendi butonumuzla, HTTPS model adresiyle başlatıyoruz
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  void _showError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          message,
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, letterSpacing: 1.0),
+        ),
+        backgroundColor: Colors.redAccent.shade700,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  // Scene Viewer erişilemeyen bir adresle açılırsa Google uygulaması çökebiliyor,
+  // bu yüzden önce modelin sunucuda gerçekten durduğunu kontrol ediyoruz
+  Future<bool> _isModelReachable(String url) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final request = await client.headUrl(Uri.parse(url));
+      final response = await request.close().timeout(const Duration(seconds: 8));
+      await response.drain<void>();
+      return response.statusCode == HttpStatus.ok;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _launchAr() async {
+    final String modelUrl = '$kArModelBaseUrl${widget.modelData['modelPath']}';
+    final String title =
+        '${widget.modelData['prefix']} ${widget.modelData['title']}'.replaceAll(':', '').trim();
+
+    try {
+      if (!await _isModelReachable(modelUrl)) {
+        _showError('MODEL BULUNAMADI: AR modeli sunucuda erişilebilir değil.');
+        return;
+      }
+    } catch (_) {
+      _showError('BAĞLANTI YOK: AR için internet bağlantısı gerekli.');
+      return;
+    }
+
+    final intent = AndroidIntent(
+      action: 'android.intent.action.VIEW',
+      data: Uri(
+        scheme: 'https',
+        host: 'arvr.google.com',
+        path: '/scene-viewer/1.0',
+        queryParameters: {'file': modelUrl, 'mode': 'ar_preferred', 'title': title},
+      ).toString(),
+      package: 'com.google.android.googlequicksearchbox',
+    );
+
+    try {
+      await intent.launch();
+    } catch (_) {
+      _showError('AR BAŞLATILAMADI: Google uygulaması ve Google Play Hizmetleri (AR) gerekli.');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -30,7 +106,8 @@ class _ArScreenState extends State<ArScreen> {
                 // DİNAMİK LOKAL MODEL YOLU BURADA BAĞLANDI (Örn: assets/models/anka.glb)
                 src: widget.modelData['modelPath'] ?? '',
                 alt: widget.modelData['title'] ?? 'TaktikAR 3D Modeli',
-                ar: true,
+                // Android'de model-viewer'ın kendi AR butonu yerel adresi gönderdiği için kapalı
+                ar: !_isAndroid,
                 arModes: const ['scene-viewer', 'webxr', 'quick-look'],
                 autoRotate: true,
                 cameraControls: true,
@@ -97,6 +174,57 @@ class _ArScreenState extends State<ArScreen> {
                 ),
               ),
             ),
+
+            // AR BAŞLATMA BUTONU (Android - Scene Viewer)
+            if (_isAndroid)
+              Positioned(
+                bottom: 40,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  ignoring: _showInfoPanel,
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 300),
+                    opacity: _showInfoPanel ? 0.0 : 1.0,
+                    child: Center(
+                      child: GestureDetector(
+                        onTap: _launchAr,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF00E5FF),
+                            borderRadius: BorderRadius.circular(30),
+                            boxShadow: [
+                              BoxShadow(
+                                color: const Color(0xFF00E5FF).withValues(alpha: 0.4),
+                                blurRadius: 20,
+                                spreadRadius: 1,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.view_in_ar, color: Colors.black),
+                              SizedBox(width: 10),
+                              Text(
+                                'ORTAMINDA GÖRÜNTÜLE',
+                                style: TextStyle(
+                                  color: Colors.black,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 1.0,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
 
             // AÇILIR KAPANIR BİLGİ PANELİ (HUD)
             AnimatedPositioned(
